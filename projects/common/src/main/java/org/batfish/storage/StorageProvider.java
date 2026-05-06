@@ -795,6 +795,16 @@ public interface StorageProvider {
   @Nonnull
   Optional<String> loadExternalBgpAnnouncementsFile(NetworkSnapshot snapshot) throws IOException;
 
+    /**
+     * Loads the content of the external OSPF inter-area routes input file for the given snapshot,
+     * or returns {@link Optional#empty} if the snapshot does not contain one.
+     *
+     * @throws IOException if there is an error
+     */
+    @Nonnull
+    Optional<String> loadExternalOspfInterAreaRoutesFile(NetworkSnapshot snapshot)
+            throws IOException;
+
   /**
    * Loads the {@link ConversionContext} for the given {@link NetworkSnapshot}, if present.
    *

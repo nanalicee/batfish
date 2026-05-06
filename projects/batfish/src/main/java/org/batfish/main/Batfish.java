@@ -1772,6 +1772,15 @@ public class Batfish extends PluginConsumer implements IBatfish {
     }
   }
 
+  @Override
+  public @Nullable String readExternalOspfInterAreaRoutesFile(NetworkSnapshot snapshot) {
+    try {
+      return _storage.loadExternalOspfInterAreaRoutesFile(snapshot).orElse(null);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
   /**
    * Read Iptable Files for each host in the keyset of {@code hostConfigurations}, and store the
    * contents in {@code iptablesData}. Each task fails if the Iptables file specified by host does

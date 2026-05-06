@@ -222,6 +222,8 @@ public final class VirtualRouter {
   private final @Nonnull ResolutionRestriction<AnnotatedRoute<AbstractRoute>>
       _resolutionRestriction;
 
+  private @Nonnull List<ExternalOspfInterAreaRoute> _externalOspfInterAreaRouteInjections;
+
   private static final Logger LOGGER = LogManager.getLogger(VirtualRouter.class);
 
   VirtualRouter(@Nonnull String name, @Nonnull Node node) {
@@ -255,6 +257,7 @@ public final class VirtualRouter {
     }
     _hmmRoutes = ImmutableList.of();
     _kernelConditionalRoutes = ImmutableList.of();
+    _externalOspfInterAreaRouteInjections = ImmutableList.of();
   }
 
   @VisibleForTesting
@@ -315,7 +318,11 @@ public final class VirtualRouter {
                     Entry::getKey,
                     e ->
                         new OspfRoutingProcess(
-                            e.getValue(), _name, _c, topologyContext.getOspfTopology())));
+                        e.getValue(),
+                        _name,
+                        _c,
+                        topologyContext.getOspfTopology(),
+                        _externalOspfInterAreaRouteInjections)));
     _ospfProcesses.values().forEach(p -> p.initialize(_node));
 
     initEigrp();
@@ -1391,6 +1398,11 @@ public final class VirtualRouter {
 
   public Configuration getConfiguration() {
     return _c;
+  }
+
+  void setExternalOspfInterAreaRouteInjections(
+      @Nonnull List<ExternalOspfInterAreaRoute> externalOspfInterAreaRouteInjections) {
+    _externalOspfInterAreaRouteInjections = externalOspfInterAreaRouteInjections;
   }
 
   ConnectedRib getConnectedRib() {

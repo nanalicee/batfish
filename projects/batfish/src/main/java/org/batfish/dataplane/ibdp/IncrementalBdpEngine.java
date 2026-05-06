@@ -300,6 +300,20 @@ final class IncrementalBdpEngine {
       TopologyContext initialTopologyContext,
       Set<BgpAdvertisement> externalAdverts,
       IpOwners initialIpOwners) {
+    return computeDataPlane(
+      configurations,
+      initialTopologyContext,
+      externalAdverts,
+      ImmutableList.of(),
+      initialIpOwners);
+    }
+
+    ComputeDataPlaneResult computeDataPlane(
+      Map<String, Configuration> configurations,
+      TopologyContext initialTopologyContext,
+      Set<BgpAdvertisement> externalAdverts,
+      List<ExternalOspfInterAreaRoute> externalOspfIaRoutes,
+      IpOwners initialIpOwners) {
     LOGGER.info("Computing Data Plane using iBDP");
 
     Map<Ip, Map<String, Set<String>>> initialIpVrfOwners = initialIpOwners.getIpVrfOwners();
@@ -313,6 +327,21 @@ final class IncrementalBdpEngine {
     // nodes by hostname. See https://github.com/batfish/batfish/pull/7054 description.
     List<VirtualRouter> vrs =
         toListInRandomOrder(nodes.values().stream().flatMap(n -> n.getVirtualRouters().stream()));
+    Map<String, List<ExternalOspfInterAreaRoute>> injectionsByNode =
+      externalOspfIaRoutes.stream()
+        .collect(
+          ImmutableMap.toImmutableMap(
+            ExternalOspfInterAreaRoute::getTargetNode,
+            ImmutableList::of,
+            (left, right) ->
+              ImmutableList.<ExternalOspfInterAreaRoute>builder()
+                .addAll(left)
+                .addAll(right)
+                .build()));
+    vrs.forEach(
+      vr ->
+        vr.setExternalOspfInterAreaRouteInjections(
+          injectionsByNode.getOrDefault(vr.getConfiguration().getHostname(), ImmutableList.of())));
     NetworkConfigurations networkConfigurations = NetworkConfigurations.of(configurations);
 
     /*

@@ -553,6 +553,12 @@ public class TestStorageProvider implements StorageProvider {
   }
 
   @Override
+  public @Nonnull Optional<String> loadExternalOspfInterAreaRoutesFile(NetworkSnapshot snapshot)
+      throws IOException {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public @Nonnull ParseVendorConfigurationAnswerElement loadParseVendorConfigurationAnswerElement(
       NetworkSnapshot snapshot) throws IOException {
     throw new UnsupportedOperationException();

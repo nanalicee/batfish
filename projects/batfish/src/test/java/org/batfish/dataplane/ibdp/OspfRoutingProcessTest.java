@@ -1,6 +1,7 @@
 package org.batfish.dataplane.ibdp;
 
 import static org.batfish.datamodel.matchers.AbstractRouteDecoratorMatchers.hasMetric;
+import static org.batfish.datamodel.matchers.AbstractRouteDecoratorMatchers.hasNextHopInterface;
 import static org.batfish.datamodel.matchers.AbstractRouteDecoratorMatchers.hasNextHopIp;
 import static org.batfish.datamodel.matchers.AbstractRouteDecoratorMatchers.hasPrefix;
 import static org.batfish.datamodel.matchers.AbstractRouteDecoratorMatchers.isNonRouting;
@@ -19,6 +20,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -226,7 +228,8 @@ public class OspfRoutingProcessTest {
                         .setArea(0L)
                         .build()))
             .build();
-    _routingProcess = new OspfRoutingProcess(ospfProcess, VRF_NAME, _c, _emptyOspfTopology);
+    _routingProcess =
+        new OspfRoutingProcess(ospfProcess, VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of());
   }
 
   private static OspfTopology nonEmptyOspfTopology() {
@@ -391,6 +394,171 @@ public class OspfRoutingProcessTest {
   }
 
   @Test
+  public void testExternalInterAreaInjectionUsesAreaMatchingNextHopInterface() {
+    NetworkFactory nf = new NetworkFactory();
+    Configuration c =
+        nf.configurationBuilder()
+            .setHostname("abr")
+            .setConfigurationFormat(ConfigurationFormat.CISCO_IOS)
+            .build();
+    Vrf vrf = nf.vrfBuilder().setName(VRF_NAME).setOwner(c).build();
+    OspfInterfaceSettings.Builder ospfSettings =
+        OspfInterfaceSettings.defaultSettingsBuilder()
+            .setProcess("1")
+            .setEnabled(true)
+            .setCost(10);
+    Interface area0Iface =
+        nf.interfaceBuilder()
+            .setOwner(c)
+            .setVrf(vrf)
+            .setName("area0")
+            .setType(InterfaceType.PHYSICAL)
+            .setAdminUp(true)
+            .setAddresses(ConcreteInterfaceAddress.parse("10.0.4.4/24"))
+            .setOspfSettings(ospfSettings.setAreaName(0L).build())
+            .build();
+    Interface area1Iface =
+        nf.interfaceBuilder()
+            .setOwner(c)
+            .setVrf(vrf)
+            .setName("area1")
+            .setType(InterfaceType.PHYSICAL)
+            .setAdminUp(true)
+            .setAddresses(ConcreteInterfaceAddress.parse("10.1.45.4/24"))
+            .setOspfSettings(ospfSettings.setAreaName(1L).build())
+            .build();
+    OspfProcess process =
+        nf.ospfProcessBuilder()
+            .setProcessId("1")
+            .setRouterId(Ip.parse("14.0.0.0"))
+            .setReferenceBandwidth(10e9)
+            .setVrf(vrf)
+            .setAreas(
+                ImmutableSortedMap.of(
+                    0L,
+                    OspfArea.builder().setNumber(0L).setInterfaces(ImmutableSet.of(area0Iface.getName())).build(),
+                    1L,
+                    OspfArea.builder().setNumber(1L).setInterfaces(ImmutableSet.of(area1Iface.getName())).build()))
+            .setAdminCosts(ADMIN_COSTS)
+            .build();
+    OspfRoutingProcess routingProcess =
+        new OspfRoutingProcess(
+            process,
+            VRF_NAME,
+            c,
+            _emptyOspfTopology,
+            ExternalOspfInterAreaRouteParser.parseJsonLines(
+                "{\"prefix\":\"10.1.56.0/24\",\"targetNode\":\"abr\",\"targetVrf\":\"vrf\",\"area\":1,"
+                    + "\"metric\":30,\"nextHopIp\":\"10.1.45.5\",\"tag\":0}"));
+
+    routingProcess.initialize(new Node(c));
+    List<OspfInterAreaRoute> injectedRoutes =
+        routingProcess.getUpdatesForMainRib().getRoutesStream()
+            .filter(route -> route.getProtocol() == RoutingProtocol.OSPF_IA)
+            .map(route -> (OspfInterAreaRoute) route)
+            .filter(route -> route.getNetwork().equals(Prefix.parse("10.1.56.0/24")))
+            .collect(Collectors.toList());
+
+    assertThat(injectedRoutes, hasSize(1));
+    assertThat(
+        injectedRoutes,
+        contains(
+            allOf(
+                hasPrefix(Prefix.parse("10.1.56.0/24")),
+                hasNextHopIp(equalTo(Ip.parse("10.1.45.5"))),
+                hasNextHopInterface(equalTo("area1")))));
+
+    List<RouteAdvertisement<OspfInterAreaRoute>> exported =
+        filterInterAreaRoutesToPropagateAtABR(
+                RibDelta.<OspfInterAreaRoute>builder().add(injectedRoutes.get(0)).build(),
+                OspfArea.builder().setNumber(0L).build(),
+                Ip.parse("10.0.4.5"),
+                Ip.parse("10.0.4.4"),
+                null)
+            .collect(Collectors.toList());
+    assertThat(exported, hasSize(1));
+    assertThat(
+        exported,
+        contains(
+            hasRoute(
+                allOf(
+                    hasPrefix(Prefix.parse("10.1.56.0/24")),
+                    hasNextHopIp(equalTo(Ip.parse("10.0.4.4"))),
+                    hasMetric(30L),
+                    isNonRouting(true)))));
+    assertThat(exported.get(0).getRoute().getArea(), equalTo(0L));
+  }
+
+  @Test
+  public void testExternalInterAreaInjectionRejectsWrongAreaNextHopInterface() {
+    NetworkFactory nf = new NetworkFactory();
+    Configuration c =
+        nf.configurationBuilder()
+            .setHostname("abr")
+            .setConfigurationFormat(ConfigurationFormat.CISCO_IOS)
+            .build();
+    Vrf vrf = nf.vrfBuilder().setName(VRF_NAME).setOwner(c).build();
+    OspfInterfaceSettings.Builder ospfSettings =
+        OspfInterfaceSettings.defaultSettingsBuilder()
+            .setProcess("1")
+            .setEnabled(true)
+            .setCost(10);
+    Interface area0Iface =
+        nf.interfaceBuilder()
+            .setOwner(c)
+            .setVrf(vrf)
+            .setName("area0")
+            .setType(InterfaceType.PHYSICAL)
+            .setAdminUp(true)
+            .setAddresses(ConcreteInterfaceAddress.parse("10.0.4.4/24"))
+            .setOspfSettings(ospfSettings.setAreaName(0L).build())
+            .build();
+    Interface area1Iface =
+        nf.interfaceBuilder()
+            .setOwner(c)
+            .setVrf(vrf)
+            .setName("area1")
+            .setType(InterfaceType.PHYSICAL)
+            .setAdminUp(true)
+            .setAddresses(ConcreteInterfaceAddress.parse("10.1.45.4/24"))
+            .setOspfSettings(ospfSettings.setAreaName(1L).build())
+            .build();
+    OspfProcess process =
+        nf.ospfProcessBuilder()
+            .setProcessId("1")
+            .setRouterId(Ip.parse("14.0.0.0"))
+            .setReferenceBandwidth(10e9)
+            .setVrf(vrf)
+            .setAreas(
+                ImmutableSortedMap.of(
+                    0L,
+                    OspfArea.builder().setNumber(0L).setInterfaces(ImmutableSet.of(area0Iface.getName())).build(),
+                    1L,
+                    OspfArea.builder().setNumber(1L).setInterfaces(ImmutableSet.of(area1Iface.getName())).build()))
+            .setAdminCosts(ADMIN_COSTS)
+            .build();
+    OspfRoutingProcess routingProcess =
+        new OspfRoutingProcess(
+            process,
+            VRF_NAME,
+            c,
+            _emptyOspfTopology,
+            ExternalOspfInterAreaRouteParser.parseJsonLines(
+                "{\"prefix\":\"10.1.56.0/24\",\"targetNode\":\"abr\",\"targetVrf\":\"vrf\",\"area\":1,"
+                    + "\"metric\":30,\"nextHopIp\":\"10.0.4.5\",\"tag\":0}"));
+
+    routingProcess.initialize(new Node(c));
+    List<OspfInterAreaRoute> injectedRoutes =
+        routingProcess.getUpdatesForMainRib().getRoutesStream()
+            .filter(route -> route.getProtocol() == RoutingProtocol.OSPF_IA)
+            .map(route -> (OspfInterAreaRoute) route)
+            .filter(route -> route.getNetwork().equals(Prefix.parse("10.1.56.0/24")))
+            .collect(Collectors.toList());
+
+    assertThat(injectedRoutes, empty());
+  }
+
+  @Test
   public void testGetIncrementalCost() {
     // Default behavior
     assertThat(_routingProcess.getIncrementalCost(ACTIVE_IFACE_NAME, false), equalTo(10L));
@@ -406,22 +574,26 @@ public class OspfRoutingProcessTest {
             .setMaxMetricTransitLinks(overrideMetric);
 
     assertThat(
-        new OspfRoutingProcess(ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology)
+        new OspfRoutingProcess(
+            ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of())
             .getIncrementalCost(ACTIVE_IFACE_NAME, false),
         equalTo(overrideMetric));
 
     // Overriden behavior for stub links
     ospfProcess.setMaxMetricTransitLinks(null).setMaxMetricStubNetworks(overrideMetric);
     assertThat(
-        new OspfRoutingProcess(ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology)
+        new OspfRoutingProcess(
+            ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of())
             .getIncrementalCost(ACTIVE_IFACE_NAME, false),
         equalTo(10L));
     assertThat(
-        new OspfRoutingProcess(ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology)
+        new OspfRoutingProcess(
+            ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of())
             .getIncrementalCost(ACTIVE_IFACE_NAME, true),
         equalTo(overrideMetric));
     assertThat(
-        new OspfRoutingProcess(ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology)
+        new OspfRoutingProcess(
+            ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of())
             .getIncrementalCost(PASSIVE_IFACE_NAME, false),
         equalTo(overrideMetric));
   }
@@ -936,7 +1108,8 @@ public class OspfRoutingProcessTest {
             .setAreas(ImmutableSortedMap.of(0L, AREA0_CONFIG))
             .setMaxMetricSummaryNetworks(overrideMetric);
     OspfRoutingProcess routingProcess =
-        new OspfRoutingProcess(ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology);
+        new OspfRoutingProcess(
+            ospfProcess.build(), VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of());
     final OspfExternalRoute base =
         OspfExternalType1Route.builder()
             .setNetwork(Prefix.parse("2.2.2.2/32"))
@@ -1275,7 +1448,8 @@ public class OspfRoutingProcessTest {
                         .setArea(0L)
                         .build()))
             .build();
-    _routingProcess = new OspfRoutingProcess(ospfProcess, VRF_NAME, _c, _emptyOspfTopology);
+    _routingProcess =
+        new OspfRoutingProcess(ospfProcess, VRF_NAME, _c, _emptyOspfTopology, ImmutableList.of());
     RibDelta<OspfIntraAreaRoute> routes = _routingProcess.initializeRoutesByArea(AREA0_CONFIG);
     assertThat(
         routes.stream().collect(ImmutableList.toImmutableList()),

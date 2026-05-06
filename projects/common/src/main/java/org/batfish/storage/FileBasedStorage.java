@@ -1689,6 +1689,20 @@ public class FileBasedStorage implements StorageProvider {
     return Optional.of(readFileToString(path, UTF_8));
   }
 
+  @Override
+  public @Nonnull Optional<String> loadExternalOspfInterAreaRoutesFile(NetworkSnapshot snapshot)
+      throws IOException {
+    Path path =
+        getSnapshotInputObjectPath(
+            snapshot.getNetwork(),
+            snapshot.getSnapshot(),
+            BfConsts.RELPATH_EXTERNAL_OSPF_INTER_AREA_ROUTES);
+    if (!Files.exists(path)) {
+      return Optional.empty();
+    }
+    return Optional.of(readFileToString(path, UTF_8));
+  }
+
   private @Nonnull Path getEnvironmentBgpTablesPath(NetworkSnapshot snapshot) {
     return getSnapshotOutputDir(snapshot.getNetwork(), snapshot.getSnapshot())
         .resolve(RELPATH_SERIALIZED_ENVIRONMENT_BGP_TABLES);

@@ -188,6 +188,9 @@ public interface IBatfish extends IPluginConsumer {
   @Nullable
   String readExternalBgpAnnouncementsFile(NetworkSnapshot snapshot);
 
+    @Nullable
+    String readExternalOspfInterAreaRoutesFile(NetworkSnapshot snapshot);
+
   void registerAnswerer(
       String questionName,
       String questionClassName,

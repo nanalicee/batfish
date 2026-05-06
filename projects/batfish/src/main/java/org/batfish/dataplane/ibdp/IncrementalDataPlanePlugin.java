@@ -1,6 +1,8 @@
 package org.batfish.dataplane.ibdp;
 
 import com.google.auto.service.AutoService;
+import com.google.common.collect.ImmutableList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.logging.log4j.LogManager;
@@ -31,6 +33,11 @@ public final class IncrementalDataPlanePlugin extends DataPlanePlugin {
     Map<String, Configuration> configurations = _batfish.loadConfigurations(snapshot);
     Set<BgpAdvertisement> externalAdverts =
         _batfish.loadExternalBgpAnnouncements(snapshot, configurations);
+    String externalOspfIaRoutesFile = _batfish.readExternalOspfInterAreaRoutesFile(snapshot);
+    List<ExternalOspfInterAreaRoute> externalOspfIaRoutes =
+      externalOspfIaRoutesFile == null
+        ? ImmutableList.of()
+        : ExternalOspfInterAreaRouteParser.parseJsonLines(externalOspfIaRoutesFile);
 
     LOGGER.info("Building topology for data-plane");
     TopologyProvider topologyProvider = _batfish.getTopologyProvider();
@@ -52,6 +59,7 @@ public final class IncrementalDataPlanePlugin extends DataPlanePlugin {
             configurations,
             topologyContext,
             externalAdverts,
+        externalOspfIaRoutes,
             topologyProvider.getInitialIpOwners(snapshot));
     _logger.infof(
         "Generated data-plane for snapshot:%s; iterations:%s",

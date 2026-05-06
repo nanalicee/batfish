@@ -333,6 +333,11 @@ public class IBatfishTestAdapter implements IBatfish {
   }
 
   @Override
+  public @Nullable String readExternalOspfInterAreaRoutesFile(NetworkSnapshot snapshot) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public void registerAnswerer(
       String questionName,
       String questionClassName,

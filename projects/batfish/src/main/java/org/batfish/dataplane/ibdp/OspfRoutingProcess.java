@@ -98,6 +98,9 @@ final class OspfRoutingProcess implements RoutingProcess<OspfTopology, OspfRoute
   /** Export policy for external routes */
   private final @Nonnull RoutingPolicy _exportPolicy;
 
+  /** External OSPF inter-area route injections targeted at this node. */
+  private final @Nonnull Collection<ExternalOspfInterAreaRoute> _externalInterAreaRouteInjections;
+
   /* Internal RIBs */
   private final @Nonnull OspfIntraAreaRib _intraAreaRib;
   private final @Nonnull OspfInterAreaRib _interAreaRib;
@@ -144,10 +147,15 @@ final class OspfRoutingProcess implements RoutingProcess<OspfTopology, OspfRoute
   private @Nonnull Set<OspfNeighborConfigId> _neighborsWhereDefaultIARouteWasInjected;
 
   OspfRoutingProcess(
-      OspfProcess process, String vrfName, Configuration configuration, OspfTopology topology) {
+      OspfProcess process,
+      String vrfName,
+      Configuration configuration,
+      OspfTopology topology,
+      Collection<ExternalOspfInterAreaRoute> externalInterAreaRouteInjections) {
     _c = configuration;
     _vrfName = vrfName;
     _process = process;
+    _externalInterAreaRouteInjections = externalInterAreaRouteInjections;
     _areaFilters =
         _process.getAreas().values().stream()
             .map(
@@ -352,9 +360,51 @@ final class OspfRoutingProcess implements RoutingProcess<OspfTopology, OspfRoute
         .values()
         .forEach(area -> intraAreaBuilder.from(initializeRoutesByArea(area)));
     RibDelta<OspfIntraAreaRoute> intraAreaDelta = intraAreaBuilder.build();
-    RibDelta<OspfInterAreaRoute> interAreaDelta = initializeInterAreaRoutes(intraAreaDelta);
+    RibDelta<OspfInterAreaRoute> interAreaDelta =
+        RibDelta.<OspfInterAreaRoute>builder()
+            .from(initializeInterAreaRoutes(intraAreaDelta))
+            .from(initializeExternalInterAreaRoutes())
+            .build();
     _initializationDelta = new InternalDelta(intraAreaDelta, interAreaDelta, RibDelta.empty());
     _changeset.from(RibDelta.importRibDelta(_ospfRib, intraAreaDelta));
+    _changeset.from(RibDelta.importRibDelta(_ospfRib, interAreaDelta));
+  }
+
+  private @Nonnull RibDelta<OspfInterAreaRoute> initializeExternalInterAreaRoutes() {
+    if (!isABR()) {
+      return RibDelta.empty();
+    }
+    int adminCost = _process.getSummaryAdminCost();
+    RibDelta.Builder<OspfInterAreaRoute> builder = RibDelta.builder();
+    _externalInterAreaRouteInjections.stream()
+        .filter(r -> r.getTargetVrf().equals(_vrfName))
+        .filter(r -> _process.getAreas().containsKey(r.getArea()))
+        .forEach(
+            r -> {
+              String nextHopInterface = findNextHopInterface(r.getNextHopIp(), r.getArea());
+              if (nextHopInterface == null) {
+                return;
+              }
+              OspfInterAreaRoute route = r.toRoute(adminCost, nextHopInterface);
+              builder.from(_interAreaRib.mergeRouteGetDelta(route));
+            });
+    return builder.build();
+  }
+
+  private @Nullable String findNextHopInterface(Ip nextHopIp, long area) {
+    for (Interface iface : _c.getAllInterfaces().values()) {
+      if (!iface.getActive()
+          || !iface.getOspfEnabled()
+          || !Objects.equals(iface.getOspfAreaName(), area)) {
+        continue;
+      }
+      for (ConcreteInterfaceAddress address : iface.getAllConcreteAddresses()) {
+        if (address.getPrefix().containsIp(nextHopIp)) {
+          return iface.getName();
+        }
+      }
+    }
+    return null;
   }
 
   /** Initialize inter-area routes based the initial intra-area routes. */
